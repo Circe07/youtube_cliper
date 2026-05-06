@@ -1,0 +1,28 @@
+project_name       = "clipper-ai"
+aws_region         = "us-east-1"
+vpc_id             = "vpc-xxxxxxxx"
+public_subnet_ids  = ["subnet-public-a", "subnet-public-b"]
+private_subnet_ids = ["subnet-aaaaaaa", "subnet-bbbbbbb"]
+domain_name        = "api.example.com"
+route53_zone_id    = "Z1234567890ABC"
+github_repository  = "your-org/clipper_ai"
+github_branch      = "main"
+enable_github_oidc = true
+
+s3_bucket_name = "clipper-ai-assets-prod"
+
+db_name          = "clipper_ai"
+db_username      = "clipper"
+db_password      = "replace-me"
+db_instance_class = "db.t4g.micro"
+
+api_image_uri    = "123456789012.dkr.ecr.us-east-1.amazonaws.com/clipper-ai-api:latest"
+worker_image_uri = "123456789012.dkr.ecr.us-east-1.amazonaws.com/clipper-ai-worker:latest"
+
+api_port          = 8000
+api_desired_count = 1
+worker_desired_count = 1
+worker_min_capacity = 1
+worker_max_capacity = 10
+worker_target_messages_per_task = 5
+alarm_actions = []

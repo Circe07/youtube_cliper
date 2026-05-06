@@ -1,0 +1,64 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=clipper
+      - POSTGRES_PASSWORD=clipper
+      - POSTGRES_DB=clipper_ai
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clipper -d clipper_ai"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    ports:
+      - "8000:8000"
+    environment:
+      - AWS_REGION=us-east-1
+      - S3_BUCKET=clipper-ai-dev
+      - SQS_QUEUE_URL=http://localstack:4566/000000000000/clipper-jobs
+      - DATABASE_URL=postgresql+psycopg://clipper:clipper@db:5432/clipper_ai
+    depends_on:
+      db:
+        condition: service_healthy
+      localstack:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.worker
+    environment:
+      - AWS_REGION=us-east-1
+      - S3_BUCKET=clipper-ai-dev
+      - SQS_QUEUE_URL=http://localstack:4566/000000000000/clipper-jobs
+      - DATABASE_URL=postgresql+psycopg://clipper:clipper@db:5432/clipper_ai
+    depends_on:
+      db:
+        condition: service_healthy
+      localstack:
+        condition: service_started
+
+  localstack:
+    image: localstack/localstack:3.4
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=s3,sqs
+      - DEBUG=0
+
+volumes:
+  postgres_data:

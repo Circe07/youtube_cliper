@@ -1,0 +1,106 @@
+name: Deploy AWS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+      TF_VAR_project_name: ${{ secrets.TF_VAR_PROJECT_NAME }}
+      TF_VAR_vpc_id: ${{ secrets.TF_VAR_VPC_ID }}
+      TF_VAR_public_subnet_ids: ${{ secrets.TF_VAR_PUBLIC_SUBNET_IDS }}
+      TF_VAR_private_subnet_ids: ${{ secrets.TF_VAR_PRIVATE_SUBNET_IDS }}
+      TF_VAR_domain_name: ${{ secrets.TF_VAR_DOMAIN_NAME }}
+      TF_VAR_route53_zone_id: ${{ secrets.TF_VAR_ROUTE53_ZONE_ID }}
+      TF_VAR_s3_bucket_name: ${{ secrets.TF_VAR_S3_BUCKET_NAME }}
+      TF_VAR_db_name: ${{ secrets.TF_VAR_DB_NAME }}
+      TF_VAR_db_username: ${{ secrets.TF_VAR_DB_USERNAME }}
+      TF_VAR_db_password: ${{ secrets.TF_VAR_DB_PASSWORD }}
+      TF_VAR_db_instance_class: ${{ secrets.TF_VAR_DB_INSTANCE_CLASS }}
+      TF_VAR_api_port: ${{ secrets.TF_VAR_API_PORT }}
+      TF_VAR_api_cpu: ${{ secrets.TF_VAR_API_CPU }}
+      TF_VAR_api_memory: ${{ secrets.TF_VAR_API_MEMORY }}
+      TF_VAR_worker_cpu: ${{ secrets.TF_VAR_WORKER_CPU }}
+      TF_VAR_worker_memory: ${{ secrets.TF_VAR_WORKER_MEMORY }}
+      TF_VAR_api_desired_count: ${{ secrets.TF_VAR_API_DESIRED_COUNT }}
+      TF_VAR_worker_desired_count: ${{ secrets.TF_VAR_WORKER_DESIRED_COUNT }}
+      TF_VAR_worker_min_capacity: ${{ secrets.TF_VAR_WORKER_MIN_CAPACITY }}
+      TF_VAR_worker_max_capacity: ${{ secrets.TF_VAR_WORKER_MAX_CAPACITY }}
+      TF_VAR_worker_target_messages_per_task: ${{ secrets.TF_VAR_WORKER_TARGET_MESSAGES_PER_TASK }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          role-session-name: github-actions-clipper-deploy
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      - name: Terraform init
+        run: terraform -chdir=infra/terraform init
+
+      - name: Bootstrap infra apply
+        run: terraform -chdir=infra/terraform apply -auto-approve
+
+      - name: Read Terraform outputs
+        id: tfout
+        run: |
+          echo "api_repo=$(terraform -chdir=infra/terraform output -raw ecr_api_repository_url)" >> "$GITHUB_OUTPUT"
+          echo "worker_repo=$(terraform -chdir=infra/terraform output -raw ecr_worker_repository_url)" >> "$GITHUB_OUTPUT"
+          echo "alb_dns=$(terraform -chdir=infra/terraform output -raw alb_dns_name)" >> "$GITHUB_OUTPUT"
+
+      - name: Login to ECR
+        run: |
+          registry="$(echo '${{ steps.tfout.outputs.api_repo }}' | cut -d'/' -f1)"
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry"
+
+      - name: Build and push API image
+        run: |
+          API_IMAGE="${{ steps.tfout.outputs.api_repo }}:${{ github.sha }}"
+          docker build -f docker/Dockerfile.api -t "$API_IMAGE" .
+          docker push "$API_IMAGE"
+          echo "TF_VAR_api_image_uri=$API_IMAGE" >> "$GITHUB_ENV"
+
+      - name: Build and push Worker image
+        run: |
+          WORKER_IMAGE="${{ steps.tfout.outputs.worker_repo }}:${{ github.sha }}"
+          docker build -f docker/Dockerfile.worker -t "$WORKER_IMAGE" .
+          docker push "$WORKER_IMAGE"
+          echo "TF_VAR_worker_image_uri=$WORKER_IMAGE" >> "$GITHUB_ENV"
+
+      - name: Roll services apply
+        run: terraform -chdir=infra/terraform apply -auto-approve
+
+      - name: Smoke test ALB health
+        run: |
+          curl -f "https://${{ steps.tfout.outputs.alb_dns }}/health"
